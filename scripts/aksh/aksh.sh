@@ -1,5 +1,8 @@
 #!/bin/bash
 
+set -Ee -o pipefail
+trap 'status=$?; printf "ERROR: line %s in %s (exit %s)\n" "$LINENO" "${FUNCNAME[0]:-main}" "$status" >&2; exit "$status"' ERR
+
 ############################################
 ################ Variables #################
 date="$(date +%s)"
@@ -554,13 +557,13 @@ createUserAssignedManagedIdentity() {
     echo "Creating AKS Managed Identity - ${aksUAMIdentity}"
     az identity create --resource-group $rg --name $aksUAMIdentity --location $location -o $output
     principalId=$(az identity show --resource-group $rg --name $aksUAMIdentity --query principalId -o tsv)
-    sleep 10
+    
     createRoleAssignmentForAKSManagedIdentity
 }
 
 createRoleAssignmentForAKSManagedIdentity() {
     echo "Creating Network Contributor role assignment for AKS Managed Identity in ${vnet}"
-    az role assignment create --scope $vnetId --role "Network Contributor" --assignee $principalId -o $output
+    az role assignment create --scope $vnetId --role "Network Contributor" --assignee-object-id ${principalId:?Azure CLI did not return the AKS managed identity principal ID} --assignee-principal-type ServicePrincipal -o $output
 }
 
 ###########################################
@@ -898,7 +901,7 @@ createAKSCluster() {
     identityResourceId=$(az identity show --resource-group $rg --name $aksUAMIdentity --query id -o tsv)
 
     echo "Creating AKS Cluster - ${aks}"
-    az aks create -g $rg -n $aks -l $location --kubernetes-version $aksVersion --tier $aksTier --network-plugin $networkPlugin --network-policy $networkPolicy --network-dataplane $networkDataplane --vnet-subnet-id $aksSubnetId --service-cidr $serviceCidr --dns-service-ip $dnsIp --node-vm-size $sku --node-count $minNodeCount --vm-set-type $nodePoolType --outbound-type $outboundType --assign-identity $identityResourceId -o $output $1
+    az aks create -g $rg -n $aks -l $location --kubernetes-version $aksVersion --tier $aksTier --network-plugin $networkPlugin --network-policy $networkPolicy --network-dataplane $networkDataplane --vnet-subnet-id $aksSubnetId --service-cidr $serviceCidr --dns-service-ip $dnsIp --node-vm-size $sku --node-count $minNodeCount --vm-set-type $nodePoolType --outbound-type $outboundType --assign-identity ${identityResourceId:?Azure CLI did not return the AKS managed identity resource ID} --no-ssh-key -o $output $1
 
     echo "AKS Cluster created successfully"
     echo "Download cluster credentials: az aks get-credentials --resource-group $rg --name $aks -f $KUBECONFIG"

@@ -33,6 +33,7 @@ aksUAMIdentity="aks-identity$date"
 hasAPISubnet=false
 hasPodSubnet=false
 hasVirtualNodeSubnet=false
+hasALBSubnet=false
 
 #VNET
 vnet="vnet$date"
@@ -41,10 +42,12 @@ aksSubnet="aks-subnet"
 apiSubnet="apiserver-subnet"
 virtualNodeSubnet="virtual-node-subnet"
 podSubnet="pod-subnet"
+albSubnet="alb-subnet"
 aksSubnetAddr=10.0.240.0/24
 apiSubnetAddr=10.0.242.0/24
 virtualNodeSubnetAddr=10.0.243.0/24
 podSubnetAddr=10.0.244.0/22
+albSubnetAddr=10.0.248.0/24
 
 #VM
 vm="aksVM$date"
@@ -301,6 +304,7 @@ aksTemplates() {
     echo "## 62 - AKS cluster with Istio Ingress Gateway                ##"
     echo "## 63 - AKS cluster with Istio Egress Gateway                 ##"
     echo "## 64 - AKS cluster with API VNet Integration                 ##"
+    echo "## 65 - AKS cluster with Application Gateway for Containers   ##"
     echo "## ---------------------------------------------------------- ##"
     echo "##                      PRIVATE CLUSTERS                      ##"
     echo "## ---------------------------------------------------------- ##"
@@ -483,6 +487,10 @@ aksTemplates() {
             createPublicAKSClusterAPIVnetIntegration
             break
             ;;
+        65)
+            createPublicAKSClusterApplicationGatewayForContainers
+            break
+            ;;
         ## PRIVATE CLUSTERS ##
         70)
             createPrivateAKSClusterWithRGAndVnet
@@ -531,6 +539,10 @@ createVNET() {
     if [ "$hasVirtualNodeSubnet" = true ] ; then
         createVirtualNodeSubnet
     fi
+
+    if [ "$hasALBSubnet" = true ] ; then
+        createALBSubnet
+    fi
 }
 
 createAPISubnet() {
@@ -549,6 +561,12 @@ createVirtualNodeSubnet() {
     echo "Creating ${virtualNodeSubnet} subnet in the ${vnet} Virtual Network"
     az network vnet subnet create -g $rg --vnet-name $vnet --name $virtualNodeSubnet --address-prefixes $virtualNodeSubnetAddr -o $output
     virtualNodeSubnetId=$(az network vnet subnet show -g $rg --vnet-name $vnet -n $virtualNodeSubnet --query id -o tsv)
+}
+
+createALBSubnet(){
+    echo "Creating ${albSubnet} subnet in the ${vnet} Virtual Network"
+    az network vnet subnet create -g $rg --vnet-name $vnet --name $albSubnet --address-prefixes $albSubnetAddr --delegations 'Microsoft.ServiceNetworking/trafficControllers' -o $output
+    albSubnetId=$(az network vnet subnet show --name $albSubnet -g $rg --vnet-name $vnet --query id --output tsv) 
 }
 
 ###########################################
@@ -886,6 +904,31 @@ createPublicAKSClusterAPIVnetIntegration() {
     createRgVnetUami
     createAKSCluster "--enable-apiserver-vnet-integration --apiserver-subnet-id $apiSubnetId "
 }
+
+createPublicAKSClusterApplicationGatewayForContainers() {
+    echo "Creating Public AKS Cluster with Application Gateway for Containers"
+    hasALBSubnet=true
+    createRgVnetUami
+
+    createAKSCluster "--enable-oidc-issuer --enable-workload-identity --enable-gateway-api --enable-application-load-balancer"
+
+    albIdentityName="applicationloadbalancer-$aks"
+
+    mcResourceGroup=$(az aks show --name $aks --resource-group $rg --query nodeResourceGroup -o tsv | tr -d '\r')
+    mcResourceGroupId=$(az group show --name $mcResourceGroup --query id -o tsv)
+    albPrincipalId=$(az identity show -g $mcResourceGroup -n $albIdentityName --query principalId -o tsv)
+
+    # Delegate AppGw for Containers Configuration Manager role to AKS Managed Cluster RG
+    az role assignment create --assignee-object-id ${albPrincipalId:?Azure CLI did not return the ALB managed identity principal ID} --assignee-principal-type ServicePrincipal --scope $mcResourceGroupId --role "fbc52c3f-28ad-4303-a892-8a056630b8f1" -o $output
+
+    # Delegate Network Contributor permission for join to association subnet
+    az role assignment create --assignee-object-id ${albPrincipalId:?Azure CLI did not return the ALB managed identity principal ID} --assignee-principal-type ServicePrincipal --scope $albSubnetId --role "4d97b98b-1d4f-4787-a291-c67834d212e7" -o $output
+
+    echo "Run commands below to create ApplicationLoadBalancer Kubernetes Resource"
+    echo "kubectl create ns alb-test-infra"
+    echo "kubectl create --raw /apis/alb.networking.azure.io/v1/namespaces/alb-test-infra/applicationloadbalancer -f <(printf '{\"apiVersion\":\"alb.networking.azure.io/v1\",\"kind\":\"ApplicationLoadBalancer\",\"metadata\":{\"name\":\"alb-test\",\"namespace\":\"alb-test-infra\"},\"spec\":{\"associations\":[\"%s\"]}}' \"$albSubnetId\")"
+}
+
 
 createAKSSpotNodePool(){
     echo "Creating Spot Node Pool"
